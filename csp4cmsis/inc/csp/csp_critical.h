@@ -17,6 +17,14 @@
 // FreeRTOS itself does on mainline Cortex-M, and leaves that above-
 // threshold tier running exactly as it does today.
 //
+// Exception -- ARMv6-M (Cortex-M0/M0+/M1) and ARMv8-M Baseline (Cortex-M23):
+// these cores have no BASEPRI, so the critical section uses PRIMASK instead
+// and masks ALL interrupts with configurable priority, including any that
+// run above CSP4CMSIS_MAX_SYSCALL_INTERRUPT_PRIORITY (only NMI and HardFault
+// stay enabled). This is what the RTOS kernels themselves do on these cores.
+// Keep csp4cmsis critical sections short there: they add to the interrupt
+// latency of every interrupt in the system.
+//
 // __get_BASEPRI()/__set_BASEPRI_MAX()/__set_BASEPRI() are inherently
 // interrupt-context-safe (unlike FreeRTOS's task/ISR-split API), so there
 // is deliberately no separate _FromISR() pair here -- call the same two
@@ -55,6 +63,28 @@
 
 namespace csp::internal {
 
+#if defined(__ARM_ARCH_6M__) || defined(__ARM_ARCH_8M_BASE__)
+
+    // ARMv6-M / ARMv8-M Baseline: no BASEPRI (see the note at the top), so
+    // PRIMASK. The previous PRIMASK is saved and restored -- not cleared
+    // unconditionally -- so sections nest, and calling from ISR context or
+    // with interrupts already disabled leaves them disabled on exit.
+    // CPSID takes effect before the next instruction on these cores, so no
+    // barrier is needed; __disable_irq()/__set_PRIMASK() are also compiler
+    // memory barriers. CSP4CMSIS_MAX_SYSCALL_INTERRUPT_PRIORITY must still be
+    // defined (above) but is not used here, so its range is not checked.
+    inline uint32_t csp_enter_critical() {
+        uint32_t saved = __get_PRIMASK();
+        __disable_irq();
+        return saved;
+    }
+
+    inline void csp_exit_critical(uint32_t saved) {
+        __set_PRIMASK(saved);
+    }
+
+#else // BASEPRI (ARMv7-M, ARMv8-M Mainline, ARMv8.1-M)
+
     // The define is the UNSHIFTED NVIC priority (e.g. 5 with 3 or 4 priority
     // bits), not FreeRTOS's shifted configMAX_SYSCALL_INTERRUPT_PRIORITY
     // (e.g. 0x50 or 0xA0): a shifted value would mask nothing. 0 would set
@@ -87,6 +117,8 @@ namespace csp::internal {
     inline void csp_exit_critical(uint32_t saved) {
         __set_BASEPRI(saved);
     }
+
+#endif
 
 } // namespace csp::internal
 
